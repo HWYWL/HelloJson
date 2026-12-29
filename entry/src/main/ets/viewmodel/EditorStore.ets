@@ -213,6 +213,8 @@ export class EditorStore {
   diffSeq: number = 0;
 
   // ---------- JSON Schema 校验 ----------
+  /** 防止异步读取结果覆盖后来载入或清空的 schema */
+  private schemaReadSeq: number = 0;
   /** 当前载入的 schema 文件名 */
   schemaName: string = '';
   /** schema 原文，切换面板后仍保留 */
@@ -1500,11 +1502,20 @@ export class EditorStore {
       if (uris.length === 0) {
         return;
       }
-      const file = fs.openSync(uris[0], fs.OpenMode.READ_ONLY);
-      const stat = fs.statSync(file.fd);
-      const buffer = new ArrayBuffer(stat.size);
-      fs.readSync(file.fd, buffer);
-      fs.closeSync(file);
+      this.schemaReadSeq++;
+      const seq: number = this.schemaReadSeq;
+      const file: fs.File = await fs.open(uris[0], fs.OpenMode.READ_ONLY);
+      let buffer: ArrayBuffer;
+      try {
+        const stat: fs.Stat = await fs.stat(file.fd);
+        buffer = new ArrayBuffer(stat.size);
+        await fs.read(file.fd, buffer);
+      } finally {
+        await fs.close(file);
+      }
+      if (seq !== this.schemaReadSeq) {
+        return;
+      }
       const content = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buffer));
       this.applySchema(content, this.fileNameOf(uris[0]));
     } catch (e) {
@@ -1514,6 +1525,7 @@ export class EditorStore {
 
   /** 载入 schema 文本并立即校验（文件选择、剪贴板共用） */
   applySchema(text: string, name: string): void {
+    this.schemaReadSeq++;
     this.schemaText = text;
     this.schemaName = name;
     this.schemaChecked = false;
@@ -1546,6 +1558,7 @@ export class EditorStore {
   }
 
   clearSchema(): void {
+    this.schemaReadSeq++;
     this.schemaText = '';
     this.schemaName = '';
     this.schemaChecked = false;
